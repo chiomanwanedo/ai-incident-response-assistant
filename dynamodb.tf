@@ -13,8 +13,8 @@ resource "aws_dynamodb_table" "orders" {
 locals {
   demo_orders = {
     "1001" = { customer = "Amara Okafor", total = "49.99", status = "shipped" }
-    "1002" = { customer = "Tom Fletcher", total = "120.00", status = "processing" }
-    "1003" = { customer = "Priya Shah", total = "15.50", status = "delivered" }
+    "1002" = { customer = "Tom Fletcher", total = "120", status = "processing" }
+    "1003" = { customer = "Priya Shah", total = "15.5", status = "delivered" }
   }
 }
 

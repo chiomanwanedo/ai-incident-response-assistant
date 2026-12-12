@@ -81,3 +81,8 @@ resource "aws_cloudwatch_metric_alarm" "healthcheck_failed" {
   alarm_actions       = [aws_sns_topic.incident_alerts.arn]
   ok_actions          = [aws_sns_topic.incident_alerts.arn]
 }
+
+resource "aws_lambda_function_event_invoke_config" "healthcheck" {
+  function_name          = aws_lambda_function.healthcheck.function_name
+  maximum_retry_attempts = 0
+}

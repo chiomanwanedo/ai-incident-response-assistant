@@ -22,6 +22,7 @@ APP_LOG_GROUP = os.environ["APP_LOG_GROUP"]
 SLACK_PARAM = os.environ["SLACK_PARAM"]
 MODEL_ID = os.environ["MODEL_ID"]
 WINDOW_MINUTES = int(os.environ.get("WINDOW_MINUTES", "10"))
+EXPECTED_TABLE = os.environ["EXPECTED_TABLE"]
 MAX_LINES = 5
 
 SYSTEM_PROMPT = (
@@ -32,7 +33,8 @@ SYSTEM_PROMPT = (
     "1. Base the cause only on the evidence given. If it does not show the cause, say the cause is unknown. "
     "2. Never suggest broader access than needed: no AdministratorAccess, no wildcard actions. Restore only the exact missing permission. "
     "3. Never suggest destructive actions such as terraform destroy or deleting resources. "
-    "4. Prefer fixing through infrastructure as code (terraform plan, then terraform apply) over console changes. "
+    "4. Compare every resource name in the evidence with <expected_setup>. If a name differs, the cause is a configuration mistake: fix the configuration, and do not grant new permissions. "
+    "5. Prefer fixing through infrastructure as code (terraform plan, then terraform apply) over console changes. "
     "Reply in exactly this format, under 120 words:\n"
     "*Likely cause:* <one sentence>\n"
     "*Evidence:* <the log detail that shows it>\n"
@@ -102,6 +104,7 @@ def recent_errors():
 def diagnose(alarm_name, reason, errors):
     evidence = "\n".join(errors)
     prompt = (
+        f"<expected_setup>\nThe API reads only the DynamoDB table '{EXPECTED_TABLE}'. Its Lambda role is allowed dynamodb:GetItem on that table only, and that is intended.\n</expected_setup>\n\n"
         f"Alarm: {alarm_name}\nWhy it fired: {reason}\n\n"
         f"<logs>\n{evidence}\n</logs>\n\n"
         "Diagnose this incident in the required format."

@@ -63,6 +63,7 @@ resource "aws_lambda_function" "triage" {
       SLACK_PARAM    = local.slack_param_name
       WINDOW_MINUTES = "10"
       MODEL_ID       = aws_bedrock_inference_profile.triage.arn
+      EXPECTED_TABLE = aws_dynamodb_table.orders.name
     }
   }
 

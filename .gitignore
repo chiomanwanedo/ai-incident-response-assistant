@@ -7,3 +7,4 @@ crash.log
 *.zip
 *:Zone.Identifier
 build/
+__pycache__/

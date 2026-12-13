@@ -55,13 +55,14 @@ resource "aws_lambda_function" "triage" {
   handler          = "app.handler"
   filename         = data.archive_file.triage.output_path
   source_code_hash = data.archive_file.triage.output_base64sha256
-  timeout          = 15
+  timeout          = 30
 
   environment {
     variables = {
       APP_LOG_GROUP  = aws_cloudwatch_log_group.orders_api.name
       SLACK_PARAM    = local.slack_param_name
       WINDOW_MINUTES = "10"
+      MODEL_ID       = aws_bedrock_inference_profile.triage.arn
     }
   }
 

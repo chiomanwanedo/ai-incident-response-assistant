@@ -104,7 +104,7 @@ def recent_errors():
 def diagnose(alarm_name, reason, errors):
     evidence = "\n".join(errors)
     prompt = (
-        f"<expected_setup>\nThe API reads only the DynamoDB table '{EXPECTED_TABLE}'. Its Lambda role is allowed dynamodb:GetItem on that table only, and that is intended.\n</expected_setup>\n\n"
+        f"<expected_setup>\nThe API reads only the DynamoDB table '{EXPECTED_TABLE}'. Its Lambda role is allowed dynamodb:GetItem on that table only, and that is intended. The function reads the table name from its TABLE_NAME environment variable, which Terraform sets. The role policy is managed by Terraform too.\n</expected_setup>\n\n"
         f"Alarm: {alarm_name}\nWhy it fired: {reason}\n\n"
         f"<logs>\n{evidence}\n</logs>\n\n"
         "Diagnose this incident in the required format."

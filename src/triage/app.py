@@ -111,7 +111,7 @@ def key_lines(message):
 def diagnose(alarm_name, reason, errors):
     evidence = "\n".join(errors)
     prompt = (
-        f"<expected_setup>\nThe API reads only the DynamoDB table '{EXPECTED_TABLE}'. Its Lambda role is allowed dynamodb:GetItem on that table only, and that is intended. The function reads the table name from its TABLE_NAME environment variable, which Terraform sets. The role policy is managed by Terraform too.\n</expected_setup>\n\n"
+        f"<expected_setup>\nThe API reads only the DynamoDB table '{EXPECTED_TABLE}'. Its Lambda role is allowed dynamodb:GetItem on that table only, and that is intended. The function reads the table name from its TABLE_NAME environment variable, which Terraform sets. The function's handler (app.handler), its environment variables and its role policy are all set by Terraform. If one of these settings is wrong, the fix is to restore it with terraform plan then terraform apply, not to change the application code.\n</expected_setup>\n\n"
         f"Alarm: {alarm_name}\nWhy it fired: {reason}\n\n"
         f"<logs>\n{evidence}\n</logs>\n\n"
         "Diagnose this incident in the required format."

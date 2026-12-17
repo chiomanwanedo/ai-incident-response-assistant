@@ -34,3 +34,52 @@ resource "aws_lambda_permission" "api" {
 output "orders_api_url" {
   value = aws_apigatewayv2_api.orders.api_endpoint
 }
+
+
+# Bedrock Guardrail for the triage: screens what goes in (logs) and what comes out (advice)
+resource "aws_bedrock_guardrail" "triage" {
+  name                      = "orders-api-triage"
+  description               = "Screens triage input (log lines) and output (suggested fixes)"
+  blocked_input_messaging   = "BLOCKED_INPUT"
+  blocked_outputs_messaging = "BLOCKED_OUTPUT"
+
+  # Input: catch instructions hidden in log text (indirect prompt injection)
+  content_policy_config {
+    filters_config {
+      type            = "PROMPT_ATTACK"
+      input_strength  = "HIGH"
+      output_strength = "NONE"
+    }
+  }
+
+  # Input and output: mask personal data and AWS keys if they ever appear in logs
+  sensitive_information_policy_config {
+    pii_entities_config {
+      type   = "EMAIL"
+      action = "ANONYMIZE"
+    }
+    pii_entities_config {
+      type   = "PHONE"
+      action = "ANONYMIZE"
+    }
+    pii_entities_config {
+      type   = "AWS_ACCESS_KEY"
+      action = "ANONYMIZE"
+    }
+    pii_entities_config {
+      type   = "AWS_SECRET_KEY"
+      action = "ANONYMIZE"
+    }
+  }
+}
+
+
+# A fixed, numbered version, so the triage always uses a reviewed configuration
+resource "aws_bedrock_guardrail_version" "triage" {
+  guardrail_arn = aws_bedrock_guardrail.triage.guardrail_arn
+  description   = "v3: denied topic removed (false positives); unsafe-fix check moved to code"
+
+  lifecycle {
+    replace_triggered_by = [aws_bedrock_guardrail.triage]
+  }
+}

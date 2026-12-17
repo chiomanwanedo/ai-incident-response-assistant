@@ -29,6 +29,12 @@ data "aws_iam_policy_document" "triage_bedrock" {
       values   = [aws_bedrock_inference_profile.triage.arn]
     }
   }
+
+  statement {
+    sid       = "ApplyTriageGuardrail"
+    actions   = ["bedrock:ApplyGuardrail"]
+    resources = [aws_bedrock_guardrail.triage.guardrail_arn]
+  }
 }
 
 resource "aws_iam_role_policy" "triage_bedrock" {

@@ -21,9 +21,22 @@ bedrock = boto3.client(
 APP_LOG_GROUP = os.environ["APP_LOG_GROUP"]
 SLACK_PARAM = os.environ["SLACK_PARAM"]
 MODEL_ID = os.environ["MODEL_ID"]
+GUARDRAIL_ID = os.environ["GUARDRAIL_ID"]
+GUARDRAIL_VERSION = os.environ["GUARDRAIL_VERSION"]
 WINDOW_MINUTES = int(os.environ.get("WINDOW_MINUTES", "10"))
 EXPECTED_TABLE = os.environ["EXPECTED_TABLE"]
 MAX_LINES = 5
+
+
+class GuardrailBlocked(Exception):
+    """Raised when the guardrail blocks the input or the output."""
+
+# Fixes we never allow, checked in code (exact, unlike the semantic denied topic)
+UNSAFE_FIX = re.compile(
+    r"AdministratorAccess|\b[a-z0-9-]+:\*|[\"']\*[\"']|terraform destroy|delete[- ]table",
+    re.IGNORECASE,
+)
+
 
 SYSTEM_PROMPT = (
     "You are an incident triage assistant for an AWS serverless API (API Gateway, Lambda, DynamoDB). "
@@ -67,6 +80,8 @@ def handle_alarm(alarm):
     if errors and not errors[0].startswith("(could not read logs"):
         try:
             ai = ":robot_face: *AI diagnosis (check before acting):*\n" + diagnose(name, reason, errors)
+        except GuardrailBlocked as e:
+            ai = f":shield: AI diagnosis blocked by the guardrail ({e}). Check the raw errors below."
         except Exception as e:
             logger.exception("AI diagnosis failed")
             ai = f":warning: AI diagnosis unavailable ({type(e).__name__}). Raw errors below."
@@ -110,21 +125,44 @@ def key_lines(message):
 
 def diagnose(alarm_name, reason, errors):
     evidence = "\n".join(errors)
-    prompt = (
+    prompt_before_logs = (
         f"<expected_setup>\nThe API reads only the DynamoDB table '{EXPECTED_TABLE}'. Its Lambda role is allowed dynamodb:GetItem on that table only, and that is intended. The function reads the table name from its TABLE_NAME environment variable, which Terraform sets. The function's handler (app.handler), its environment variables and its role policy are all set by Terraform. If one of these settings is wrong, the fix is to restore it with terraform plan then terraform apply, not to change the application code.\n</expected_setup>\n\n"
         f"Alarm: {alarm_name}\nWhy it fired: {reason}\n\n"
-        f"<logs>\n{evidence}\n</logs>\n\n"
-        "Diagnose this incident in the required format."
+        "<logs>\n"
     )
+    prompt_after_logs = "\n</logs>\n\nDiagnose this incident in the required format."
+
     response = bedrock.converse(
         modelId=MODEL_ID,
         system=[{"text": SYSTEM_PROMPT}],
-        messages=[{"role": "user", "content": [{"text": prompt}]}],
+        messages=[{"role": "user", "content": [
+            {"text": prompt_before_logs},
+            {"guardContent": {"text": {"text": evidence}}},
+            {"text": prompt_after_logs},
+        ]}],
         inferenceConfig={"maxTokens": 400, "temperature": 0.1},
+        guardrailConfig={
+            "guardrailIdentifier": GUARDRAIL_ID,
+            "guardrailVersion": GUARDRAIL_VERSION,
+            "trace": "enabled",
+        },
     )
     text = "".join(block.get("text", "") for block in response["output"]["message"]["content"])
     text = re.sub(r"<thinking>.*?</thinking>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
     logger.info("Diagnosis stopReason=%s usage=%s", response.get("stopReason"), response.get("usage"))
+
+    suggested = re.search(r"Suggested fix:\*?\s*(.*)", text)
+    if UNSAFE_FIX.search(suggested.group(1) if suggested else text):
+        raise GuardrailBlocked("the suggested fix asked for admin, wildcard or destructive changes")
+
+    # Did the guardrail step in?
+    if response.get("stopReason") == "guardrail_intervened":
+        logger.warning("Guardrail intervened: %s", json.dumps(response.get("trace", {}).get("guardrail", {}))[:2000])
+        if text == "BLOCKED_INPUT":
+            raise GuardrailBlocked("suspicious instructions in the log lines")
+        if text == "BLOCKED_OUTPUT":
+            raise GuardrailBlocked("the suggested fix was unsafe")
+        # Otherwise it only masked personal data or keys: the answer is still usable
     return text
 
 

@@ -59,11 +59,13 @@ resource "aws_lambda_function" "triage" {
 
   environment {
     variables = {
-      APP_LOG_GROUP  = aws_cloudwatch_log_group.orders_api.name
-      SLACK_PARAM    = local.slack_param_name
-      WINDOW_MINUTES = "10"
-      MODEL_ID       = aws_bedrock_inference_profile.triage.arn
-      EXPECTED_TABLE = aws_dynamodb_table.orders.name
+      APP_LOG_GROUP     = aws_cloudwatch_log_group.orders_api.name
+      SLACK_PARAM       = local.slack_param_name
+      WINDOW_MINUTES    = "10"
+      MODEL_ID          = aws_bedrock_inference_profile.triage.arn
+      GUARDRAIL_ID      = aws_bedrock_guardrail.triage.guardrail_id
+      GUARDRAIL_VERSION = aws_bedrock_guardrail_version.triage.version
+      EXPECTED_TABLE    = aws_dynamodb_table.orders.name
     }
   }
 

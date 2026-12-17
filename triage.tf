@@ -66,6 +66,10 @@ resource "aws_lambda_function" "triage" {
       GUARDRAIL_ID      = aws_bedrock_guardrail.triage.guardrail_id
       GUARDRAIL_VERSION = aws_bedrock_guardrail_version.triage.version
       EXPECTED_TABLE    = aws_dynamodb_table.orders.name
+      ORDERS_FUNCTION  = aws_lambda_function.orders_api.function_name
+      EXPECTED_HANDLER = aws_lambda_function.orders_api.handler
+      ORDERS_ROLE      = aws_iam_role.orders_api.name
+      ORDERS_POLICY    = aws_iam_role_policy.orders_api.name
     }
   }
 

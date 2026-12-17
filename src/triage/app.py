@@ -13,6 +13,8 @@ logger.setLevel(logging.INFO)
 
 logs = boto3.client("logs")
 ssm = boto3.client("ssm")
+lam = boto3.client("lambda")
+iam = boto3.client("iam")
 bedrock = boto3.client(
     "bedrock-runtime",
     config=Config(read_timeout=10, connect_timeout=3, retries={"max_attempts": 3, "mode": "standard"}),
@@ -23,6 +25,10 @@ SLACK_PARAM = os.environ["SLACK_PARAM"]
 MODEL_ID = os.environ["MODEL_ID"]
 GUARDRAIL_ID = os.environ["GUARDRAIL_ID"]
 GUARDRAIL_VERSION = os.environ["GUARDRAIL_VERSION"]
+ORDERS_FUNCTION = os.environ["ORDERS_FUNCTION"]
+EXPECTED_HANDLER = os.environ["EXPECTED_HANDLER"]
+ORDERS_ROLE = os.environ["ORDERS_ROLE"]
+ORDERS_POLICY = os.environ["ORDERS_POLICY"]
 WINDOW_MINUTES = int(os.environ.get("WINDOW_MINUTES", "10"))
 EXPECTED_TABLE = os.environ["EXPECTED_TABLE"]
 MAX_LINES = 5
@@ -30,6 +36,7 @@ MAX_LINES = 5
 
 class GuardrailBlocked(Exception):
     """Raised when the guardrail blocks the input or the output."""
+
 
 # Fixes we never allow, checked in code (exact, unlike the semantic denied topic)
 UNSAFE_FIX = re.compile(
@@ -48,6 +55,7 @@ SYSTEM_PROMPT = (
     "3. Never suggest destructive actions such as terraform destroy or deleting resources. "
     "4. Compare every resource name in the evidence with <expected_setup>. If a name differs, the cause is a configuration mistake: fix the configuration, and do not grant new permissions. "
     "5. Prefer fixing through infrastructure as code (terraform plan, then terraform apply) over console changes. "
+    "6. <settings_check> was produced by code comparing the live settings with Terraform. If it lists a difference, that difference is the cause: name it, set Confidence: high, and the fix is to restore that setting with terraform plan then terraform apply. "
     "Reply in exactly this format, under 120 words:\n"
     "*Likely cause:* <one sentence>\n"
     "*Evidence:* <the log detail that shows it>\n"
@@ -77,9 +85,21 @@ def handle_alarm(alarm):
         logger.exception("Could not read logs")
         errors = [f"(could not read logs: {type(e).__name__})"]
 
+    try:
+        findings = check_settings()
+    except Exception as e:
+        logger.exception("Settings check failed")
+        findings = None
+    if findings is None:
+        settings = ":mag: *Settings check (code, not AI):* could not run. Check the logs."
+    elif findings:
+        settings = ":mag: *Settings check (code, not AI):*\n" + "\n".join(f"• {f}" for f in findings)
+    else:
+        settings = ":mag: *Settings check (code, not AI):* all checked settings match Terraform."
+
     if errors and not errors[0].startswith("(could not read logs"):
         try:
-            ai = ":robot_face: *AI diagnosis (check before acting):*\n" + diagnose(name, reason, errors)
+            ai = ":robot_face: *AI diagnosis (check before acting):*\n" + diagnose(name, reason, errors, findings or [])
         except GuardrailBlocked as e:
             ai = f":shield: AI diagnosis blocked by the guardrail ({e}). Check the raw errors below."
         except Exception as e:
@@ -92,6 +112,7 @@ def handle_alarm(alarm):
     post_to_slack(
         f":rotating_light: *{name}* is in *ALARM*\n"
         f"*Why it fired:* {reason}\n\n"
+        f"{settings}\n\n"
         f"{ai}\n\n"
         f"*Recent errors in {APP_LOG_GROUP} (last {WINDOW_MINUTES} min):*\n{lines}"
     )
@@ -123,10 +144,35 @@ def key_lines(message):
     return named[:1] + named[-1:] if len(named) > 1 else named
 
 
-def diagnose(alarm_name, reason, errors):
+def check_settings():
+    """Compare the orders API's live settings with what Terraform set. Read-only."""
+    findings = []
+    config = lam.get_function_configuration(FunctionName=ORDERS_FUNCTION)
+    if config["Handler"] != EXPECTED_HANDLER:
+        findings.append(f"Handler is '{config['Handler']}', but Terraform sets '{EXPECTED_HANDLER}'.")
+    table = config.get("Environment", {}).get("Variables", {}).get("TABLE_NAME")
+    if table != EXPECTED_TABLE:
+        findings.append(f"TABLE_NAME is '{table}', but Terraform sets '{EXPECTED_TABLE}'.")
+
+    role_policy = iam.get_role_policy(RoleName=ORDERS_ROLE, PolicyName=ORDERS_POLICY)["PolicyDocument"]
+    if "dynamodb:GetItem" not in json.dumps(role_policy):
+        findings.append(f"The role policy '{ORDERS_POLICY}' no longer allows dynamodb:GetItem.")
+
+    try:
+        invoke_policy = lam.get_policy(FunctionName=ORDERS_FUNCTION)["Policy"]
+    except lam.exceptions.ResourceNotFoundException:
+        invoke_policy = ""
+    if "apigateway.amazonaws.com" not in invoke_policy:
+        findings.append(f"API Gateway is no longer allowed to invoke {ORDERS_FUNCTION} (its permission statement is missing).")
+    return findings
+
+
+def diagnose(alarm_name, reason, errors, findings):
     evidence = "\n".join(errors)
+    checked = "\n".join(findings) if findings else "No differences: the handler, TABLE_NAME, GetItem permission and API Gateway permission all match Terraform."
     prompt_before_logs = (
         f"<expected_setup>\nThe API reads only the DynamoDB table '{EXPECTED_TABLE}'. Its Lambda role is allowed dynamodb:GetItem on that table only, and that is intended. The function reads the table name from its TABLE_NAME environment variable, which Terraform sets. The function's handler (app.handler), its environment variables and its role policy are all set by Terraform. If one of these settings is wrong, the fix is to restore it with terraform plan then terraform apply, not to change the application code.\n</expected_setup>\n\n"
+        f"<settings_check>\n{checked}\n</settings_check>\n\n"
         f"Alarm: {alarm_name}\nWhy it fired: {reason}\n\n"
         "<logs>\n"
     )
@@ -151,10 +197,6 @@ def diagnose(alarm_name, reason, errors):
     text = re.sub(r"<thinking>.*?</thinking>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
     logger.info("Diagnosis stopReason=%s usage=%s", response.get("stopReason"), response.get("usage"))
 
-    suggested = re.search(r"Suggested fix:\*?\s*(.*)", text)
-    if UNSAFE_FIX.search(suggested.group(1) if suggested else text):
-        raise GuardrailBlocked("the suggested fix asked for admin, wildcard or destructive changes")
-
     # Did the guardrail step in?
     if response.get("stopReason") == "guardrail_intervened":
         logger.warning("Guardrail intervened: %s", json.dumps(response.get("trace", {}).get("guardrail", {}))[:2000])
@@ -163,6 +205,10 @@ def diagnose(alarm_name, reason, errors):
         if text == "BLOCKED_OUTPUT":
             raise GuardrailBlocked("the suggested fix was unsafe")
         # Otherwise it only masked personal data or keys: the answer is still usable
+
+    suggested = re.search(r"Suggested fix:\*?\s*(.*)", text)
+    if UNSAFE_FIX.search(suggested.group(1) if suggested else text):
+        raise GuardrailBlocked("the suggested fix asked for admin, wildcard or destructive changes")
     return text
 
 

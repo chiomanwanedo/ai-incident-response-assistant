@@ -15,6 +15,7 @@ logs = boto3.client("logs")
 ssm = boto3.client("ssm")
 lam = boto3.client("lambda")
 iam = boto3.client("iam")
+kb = boto3.client("bedrock-agent-runtime")
 bedrock = boto3.client(
     "bedrock-runtime",
     config=Config(read_timeout=10, connect_timeout=3, retries={"max_attempts": 3, "mode": "standard"}),
@@ -29,6 +30,8 @@ ORDERS_FUNCTION = os.environ["ORDERS_FUNCTION"]
 EXPECTED_HANDLER = os.environ["EXPECTED_HANDLER"]
 ORDERS_ROLE = os.environ["ORDERS_ROLE"]
 ORDERS_POLICY = os.environ["ORDERS_POLICY"]
+KNOWLEDGE_BASE_ID = os.environ["KNOWLEDGE_BASE_ID"]
+RUNBOOK_MIN_SCORE = 0.6  # only use a runbook when the match is strong
 WINDOW_MINUTES = int(os.environ.get("WINDOW_MINUTES", "10"))
 EXPECTED_TABLE = os.environ["EXPECTED_TABLE"]
 MAX_LINES = 5
@@ -56,6 +59,7 @@ SYSTEM_PROMPT = (
     "4. Compare every resource name in the evidence with <expected_setup>. If a name differs, the cause is a configuration mistake: fix the configuration, and do not grant new permissions. "
     "5. Prefer fixing through infrastructure as code (terraform plan, then terraform apply) over console changes. "
     "6. <settings_check> was produced by code comparing the live settings with Terraform. If it lists a difference, that difference is the cause: name it, set Confidence: high, and the fix is to restore that setting with terraform plan then terraform apply. "
+    "7. <runbook> is the team's approved runbook for the closest matching incident. If it matches the evidence, follow its fix and never suggest anything from its Never section. If it does not match the evidence, ignore it. "
     "Reply in exactly this format, under 120 words:\n"
     "*Likely cause:* <one sentence>\n"
     "*Evidence:* <the log detail that shows it>\n"
@@ -97,9 +101,19 @@ def handle_alarm(alarm):
     else:
         settings = ":mag: *Settings check (code, not AI):* all checked settings match Terraform."
 
+    try:
+        runbook = find_runbook(errors, findings or [])
+    except Exception:
+        logger.exception("Runbook search failed")
+        runbook = None
+    if runbook:
+        runbook_line = f":blue_book: *Runbook:* `{runbook['name']}` (match {runbook['score']:.2f})"
+    else:
+        runbook_line = ":blue_book: *Runbook:* no close match."
+
     if errors and not errors[0].startswith("(could not read logs"):
         try:
-            ai = ":robot_face: *AI diagnosis (check before acting):*\n" + diagnose(name, reason, errors, findings or [])
+            ai = ":robot_face: *AI diagnosis (check before acting):*\n" + diagnose(name, reason, errors, findings or [], runbook)
         except GuardrailBlocked as e:
             ai = f":shield: AI diagnosis blocked by the guardrail ({e}). Check the raw errors below."
         except Exception as e:
@@ -113,6 +127,7 @@ def handle_alarm(alarm):
         f":rotating_light: *{name}* is in *ALARM*\n"
         f"*Why it fired:* {reason}\n\n"
         f"{settings}\n\n"
+        f"{runbook_line}\n\n"
         f"{ai}\n\n"
         f"*Recent errors in {APP_LOG_GROUP} (last {WINDOW_MINUTES} min):*\n{lines}"
     )
@@ -167,12 +182,31 @@ def check_settings():
     return findings
 
 
-def diagnose(alarm_name, reason, errors, findings):
+def find_runbook(errors, findings):
+    """Ask the knowledge base for the runbook closest to this incident. Returns None if no strong match."""
+    query = "\n".join(findings + errors)[:1000]
+    if not query.strip():
+        return None
+    response = kb.retrieve(
+        knowledgeBaseId=KNOWLEDGE_BASE_ID,
+        retrievalQuery={"text": query},
+        retrievalConfiguration={"vectorSearchConfiguration": {"numberOfResults": 1}},
+    )
+    results = response.get("retrievalResults", [])
+    if not results or results[0].get("score", 0) < RUNBOOK_MIN_SCORE:
+        return None
+    top = results[0]
+    uri = top.get("location", {}).get("s3Location", {}).get("uri", "")
+    return {"name": uri.rsplit("/", 1)[-1], "score": top["score"], "text": top["content"]["text"]}
+
+
+def diagnose(alarm_name, reason, errors, findings, runbook=None):
     evidence = "\n".join(errors)
     checked = "\n".join(findings) if findings else "No differences: the handler, TABLE_NAME, GetItem permission and API Gateway permission all match Terraform."
     prompt_before_logs = (
         f"<expected_setup>\nThe API reads only the DynamoDB table '{EXPECTED_TABLE}'. Its Lambda role is allowed dynamodb:GetItem on that table only, and that is intended. The function reads the table name from its TABLE_NAME environment variable, which Terraform sets. The function's handler (app.handler), its environment variables and its role policy are all set by Terraform. If one of these settings is wrong, the fix is to restore it with terraform plan then terraform apply, not to change the application code.\n</expected_setup>\n\n"
         f"<settings_check>\n{checked}\n</settings_check>\n\n"
+        f"<runbook>\n{runbook['text'] if runbook else 'No matching runbook.'}\n</runbook>\n\n"
         f"Alarm: {alarm_name}\nWhy it fired: {reason}\n\n"
         "<logs>\n"
     )

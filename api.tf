@@ -16,6 +16,11 @@ resource "aws_apigatewayv2_route" "get_order" {
   target    = "integrations/${aws_apigatewayv2_integration.orders.id}"
 }
 
+resource "aws_cloudwatch_log_group" "api_access" {
+  name              = "/aws/apigateway/orders-api-access"
+  retention_in_days = 7
+}
+
 resource "aws_apigatewayv2_stage" "default" {
   api_id      = aws_apigatewayv2_api.orders.id
   name        = "$default"
@@ -25,6 +30,17 @@ resource "aws_apigatewayv2_stage" "default" {
   default_route_settings {
     throttling_rate_limit  = 5
     throttling_burst_limit = 10
+  }
+
+  access_log_settings {
+    destination_arn = aws_cloudwatch_log_group.api_access.arn
+    format = jsonencode({
+      requestId        = "$context.requestId"
+      routeKey         = "$context.routeKey"
+      status           = "$context.status"
+      integrationError = "$context.integrationErrorMessage"
+      latencyMs        = "$context.responseLatency"
+    })
   }
 }
 

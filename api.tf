@@ -20,6 +20,12 @@ resource "aws_apigatewayv2_stage" "default" {
   api_id      = aws_apigatewayv2_api.orders.id
   name        = "$default"
   auto_deploy = true
+
+  # Limit how fast anyone can call the API (protects Lambda, DynamoDB and the bill)
+  default_route_settings {
+    throttling_rate_limit  = 5
+    throttling_burst_limit = 10
+  }
 }
 
 # Allow this API, and only this API, to call the Lambda

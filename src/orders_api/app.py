@@ -14,6 +14,8 @@ def handler(event, context):
     order_id = (event.get("pathParameters") or {}).get("order_id")
     if not order_id:
         return _reply(400, {"message": "order_id is required"})
+    if not (order_id.isascii() and order_id.isdigit() and len(order_id) <= 10):
+        return _reply(400, {"message": "order_id must be a number"})
 
     try:
         item = table.get_item(Key={"order_id": order_id}).get("Item")

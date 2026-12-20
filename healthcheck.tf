@@ -39,7 +39,8 @@ resource "aws_lambda_function" "healthcheck" {
 
   environment {
     variables = {
-      HEALTH_URL = "${aws_apigatewayv2_api.orders.api_endpoint}/orders/1001"
+      HEALTH_URL      = "${aws_apigatewayv2_api.orders.api_endpoint}/orders/1001"
+      TRIAGE_FUNCTION = aws_lambda_function.triage.function_name
     }
   }
 

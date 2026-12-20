@@ -34,6 +34,9 @@ KNOWLEDGE_BASE_ID = os.environ["KNOWLEDGE_BASE_ID"]
 RUNBOOK_MIN_SCORE = 0.6  # only use a runbook when the match is strong
 WINDOW_MINUTES = int(os.environ.get("WINDOW_MINUTES", "10"))
 EXPECTED_TABLE = os.environ["EXPECTED_TABLE"]
+INCIDENTS_TABLE = os.environ["INCIDENTS_TABLE"]
+REPORT_TTL_SECONDS = 30 * 60  # a report "lock" lasts 30 minutes at most
+dynamodb = boto3.client("dynamodb")
 MAX_LINES = 5
 
 
@@ -73,6 +76,22 @@ def handler(event, context):
         alarm = json.loads(record["Sns"]["Message"])
         handle_alarm(alarm)
 
+def first_report(name):
+    """True the first time an alarm is reported; False for a duplicate."""
+    now = int(time.time())
+    try:
+        dynamodb.put_item(
+            TableName=INCIDENTS_TABLE,
+            Item={"alarm_name": {"S": name}, "expires_at": {"N": str(now + REPORT_TTL_SECONDS)}},
+            ConditionExpression="attribute_not_exists(alarm_name) OR expires_at < :now",
+            ExpressionAttributeValues={":now": {"N": str(now)}},
+        )
+        return True
+    except dynamodb.exceptions.ConditionalCheckFailedException:
+        return False
+    except Exception:
+        logger.exception("Could not check for a duplicate; reporting anyway")
+        return True
 
 def handle_alarm(alarm):
     name = alarm.get("AlarmName", "unknown alarm")
@@ -80,7 +99,15 @@ def handle_alarm(alarm):
     reason = alarm.get("NewStateReason", "")
 
     if state != "ALARM":
+        try:
+            dynamodb.delete_item(TableName=INCIDENTS_TABLE, Key={"alarm_name": {"S": name}})
+        except Exception:
+            logger.exception("Could not clear the incident record")
         post_to_slack(f":white_check_mark: *{name}* is back to *{state}*.")
+        return
+
+    if not first_report(name):
+        logger.info("%s is already reported; skipping the duplicate", name)
         return
 
     try:

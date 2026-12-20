@@ -71,6 +71,7 @@ resource "aws_lambda_function" "triage" {
       ORDERS_ROLE       = aws_iam_role.orders_api.name
       ORDERS_POLICY     = aws_iam_role_policy.orders_api.name
       KNOWLEDGE_BASE_ID = aws_bedrockagent_knowledge_base.runbooks.id
+      INCIDENTS_TABLE   = aws_dynamodb_table.incidents.name
     }
   }
 

@@ -93,6 +93,16 @@ def first_report(name):
         logger.exception("Could not check for a duplicate; reporting anyway")
         return True
 
+def recent_errors_with_retry(attempts=3, wait_seconds=5):
+    """New log lines take a few seconds to become searchable, so retry an empty search."""
+    errors = recent_errors()
+    for _ in range(attempts - 1):
+        if errors:
+            break
+        time.sleep(wait_seconds)
+        errors = recent_errors()
+    return errors
+
 def handle_alarm(alarm):
     name = alarm.get("AlarmName", "unknown alarm")
     state = alarm.get("NewStateValue", "UNKNOWN")
@@ -111,7 +121,7 @@ def handle_alarm(alarm):
         return
 
     try:
-        errors = recent_errors()
+        errors = recent_errors_with_retry()
     except Exception as e:
         logger.exception("Could not read logs")
         errors = [f"(could not read logs: {type(e).__name__})"]

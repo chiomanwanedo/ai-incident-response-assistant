@@ -55,7 +55,7 @@ resource "aws_lambda_function" "triage" {
   handler          = "app.handler"
   filename         = data.archive_file.triage.output_path
   source_code_hash = data.archive_file.triage.output_base64sha256
-  timeout          = 30
+  timeout          = 60
 
   environment {
     variables = {

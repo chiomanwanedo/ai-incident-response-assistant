@@ -7,8 +7,8 @@ Everything is in Terraform, in **eu-west-2 (London)**.
 **Results:**
 - **4 out of 4** failure scenarios diagnosed correctly, with the right fix, after moving the "certain" part of the diagnosis from the prompt into code.
 - **A prompt-injection attack hidden in an order ID was blocked** by the Guardrail, and the engineer still got the alarm and the raw errors.
-- An alarm reaches Slack with a diagnosis in **about 2 minutes**.
-- The whole system (57 resources) was **destroyed and rebuilt from Terraform in about 5 minutes**, and still diagnosed correctly afterwards.
+- A failure reaches Slack with a diagnosis in **about 1 minute**, down from 2–3 minutes before the [post-defence changes](#after-the-defence).
+- The whole system (57 resources at the time) was **destroyed and rebuilt from Terraform in about 5 minutes**, and still diagnosed correctly afterwards.
 - Forecast cost **about $0.91 a month** without the free tier. Real spend for the month so far, including all the testing: **under $0.20**.
 
 ---
@@ -17,6 +17,8 @@ Everything is in Terraform, in **eu-west-2 (London)**.
 
 ```
 EventBridge (every minute) ──► Health-check Lambda ──► GET /orders/1001
+                                       │                    │
+                                       └── on failure: starts the Triage Lambda directly (fast path)
                                                             │
 Customers ──────────────────────────────────────► API Gateway (HTTP API, 5 req/s, numeric IDs only)
                                                             │
@@ -30,11 +32,15 @@ CloudWatch alarms ── API 5xx (≥3 in 1 min) ── health check failed (≥
         ▼
 SNS topic ──► email
         └───► Triage Lambda
+                0. claims the incident in DynamoDB "orders-api-incidents": one report per
+                   incident, a reminder every 30 minutes while it stays open, cleared on OK
                 1. reads the last 10 minutes of error lines (max 5 lines, 500 characters each,
-                   account IDs replaced with <account-id>)
+                   account IDs replaced with <account-id>); retries up to 3 times, 5 s apart,
+                   if the search comes back empty
                 2. settings check (code): handler, TABLE_NAME, GetItem permission and
                    API Gateway permission, compared with the values Terraform set
-                3. finds the closest runbook in the knowledge base (S3 Vectors),
+                3. finds the closest runbook in the knowledge base (S3 Vectors), searching
+                   with the settings finding when there is one, else the error lines;
                    used only if the match score is at least 0.6
                 4. Nova Lite via its own inference profile, through the Guardrail
                    (only the log lines are screened)
@@ -82,6 +88,8 @@ The report is useful even when the AI part fails: the alarm, the settings check,
 |---|---|
 | **Code for certainty, the model for explanation** | The triage compares the live settings with Terraform's in code, and hands the model the result as a fact. The model only explains it. This fixed the scenarios the prompt alone couldn't (see [Iterations](#iterations)). |
 | **A synthetic health check with its own alarm** | The 5xx alarm alone said "recovered" while the API was still broken, because no traffic means no errors. The health check calls the API every minute, and its alarm treats missing data as a failure. |
+| **The health check starts the triage itself; the alarm stays as the record and backup** | Detection, not the AI, took most of the time: the alarm waits for a 1-minute period to finish. Starting the triage straight from the failed health check cuts the report to about 1 minute. The alarm still fires, for the history, the email, and in case the health check itself fails. |
+| **One report per incident (DynamoDB conditional write)** | Two paths now start the triage, and the health check retries every minute. A conditional write lets the first one win in a single step; the rest are skipped. The record expires after 30 minutes, and if the incident is still open, the next report is marked as a reminder. |
 | **No retries on the health check and triage** | Lambda's default 2 async retries turned 1 failure into 3 calls a minute, which tripped the 5xx alarm and would post duplicate Slack messages. |
 | **The Guardrail screens only the log lines** | The logs carry text from the public (the order ID is part of the URL), so they're screened for prompt attacks. My own instructions aren't, so they can't be mistaken for an attack. The trace confirms only **468 of 2,420** input characters were screened. |
 | **Unsafe fixes are blocked in code, not by a denied topic** | A semantic denied topic blocked correct fixes twice. An exact check on the *Suggested fix* line (AdministratorAccess, `service:*`, `"*"`, `terraform destroy`, `delete-table`) blocks only what's dangerous. |
@@ -238,10 +246,35 @@ The total rose because 16 resources were added (knowledge base, buckets, vector 
 
 ---
 
+## After the defence
+
+The examiner's feedback: the model answers in about a second, so why does the report take minutes? I measured each step before changing anything.
+
+**Where the time went (Friday's break):**
+
+| Step | Time | |
+|---|---|---|
+| Break | 23:50:33 | |
+| Alarm fires | 23:52:45 | **2 min 12 s** of detection |
+| Report in Slack | by 23:52:59 | **under 15 s** for the whole triage, model included |
+
+A second run took 2 min 50 s. The total varies with where the break lands in the health check's 1-minute cycle, but the triage always took seconds. The waiting was detection: the health check runs once a minute, and the alarm waits for a 1-minute period to finish.
+
+**Four changes, each found by testing the one before:**
+
+1. **Fast path.** When the health check fails, it starts the triage itself instead of waiting for the alarm. The alarm stays as the record and the backup, and a DynamoDB conditional write makes sure only one report is posted per incident. **Result: about 1 minute** (break 21:59:14 → report 22:00; break 15:41:31 → report by 15:42:29). The alarm fired at 22:01:58, after the report, and was skipped.
+2. **A race condition the fast path created.** One report came back with no error lines and no AI diagnosis. The logs showed why: the error was written at 21:37:07.906 and the triage started at 21:37:08.233, a third of a second later, before CloudWatch Logs made the line searchable. The triage now retries an empty search up to 3 times, 5 seconds apart. When the lines are already there, it doesn't wait.
+3. **The wrong runbook.** With error lines back in the search, test B matched the *permission* runbook (RB-A, 0.91) instead of the *table name* one (RB-B). The long `AccessDenied … GetItem` text outweighed the one-line settings finding. The runbook search now uses the settings finding when there is one, because it's certain, and falls back to the error lines when there isn't. Result: RB-B. The AI's diagnosis was right both times, because the settings check gave it the cause.
+4. **Reminders.** A break left running for an hour produced a second report that looked like a new incident: the 30-minute lock had expired. It's now labelled **"still in ALARM (reminder)"**, and repeats every 30 minutes until the alarm returns to OK. Tested with a 3-minute lock (report 18:25, reminder 18:29), deployed with 30 minutes.
+
+**What I took from it:** measure before fixing; a speed-up can expose a timing assumption elsewhere (the logs used to be searchable by the time the triage ran); and the same rule as before, *code for certainty, the model for explanation*, applies to the runbook search too.
+
+---
+
 ## What I'd change for production
 
 - Authentication and WAF on the API
-- Engineers' 👍/👎 on each Slack report, to measure the AI's accuracy over time
+- Engineers rate each Slack report (helpful / not helpful), to measure the AI's accuracy over time
 - The prompt in Bedrock Prompt Management, so it can change without a redeploy
 - A CI/CD pipeline that reruns the four failure scenarios after every prompt change
 - Cost anomalies as an incident type, sent through the triage, not just by email
@@ -346,6 +379,15 @@ Account IDs, ARNs and the Slack app ID are hidden. The API address shown is from
 | Cost Explorer, 1–18 December, whole account. This project's services (Bedrock, API Gateway, DynamoDB, S3, Lambda, CloudWatch) come to under $0.20; the rest is other work | Pricing Calculator: $0.91 a month |
 | ![Budget](screenshots/34-budget.png) | ![Well-Architected](screenshots/35-well-architected-m1.png) |
 | AWS Budget, $10 a month | Well-Architected, first milestone: 9 high, 7 medium |
+
+### 6. After the defence
+
+| | |
+|---|---|
+| ![Duplicates skipped](screenshots/37-duplicates-skipped-and-alarm.png) | ![Fast path](screenshots/36-fast-path-report.png) |
+| The health check retries every minute and the alarm fires at 22:01:58; all are skipped as duplicates | The report arrives about 1 minute after the break, "sent straight from the health check" |
+| ![Wrong runbook](screenshots/38-wrong-runbook-before-fix.png) | ![Reminder](screenshots/39-reminder-correct-runbook.png) |
+| Before the fix: the long permission error pulled in the wrong runbook (RB-A) | After: the right runbook (RB-B), and a reminder while the incident stays open |
 
 ---
 

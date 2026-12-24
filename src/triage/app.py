@@ -35,7 +35,7 @@ RUNBOOK_MIN_SCORE = 0.6  # only use a runbook when the match is strong
 WINDOW_MINUTES = int(os.environ.get("WINDOW_MINUTES", "10"))
 EXPECTED_TABLE = os.environ["EXPECTED_TABLE"]
 INCIDENTS_TABLE = os.environ["INCIDENTS_TABLE"]
-REPORT_TTL_SECONDS = 30 * 60  # a report "lock" lasts 30 minutes at most
+REPORT_TTL_SECONDS = 30 * 60  # a report lock lasts 30 minutes; then a reminder is sent
 dynamodb = boto3.client("dynamodb")
 MAX_LINES = 5
 
@@ -76,23 +76,26 @@ def handler(event, context):
         alarm = json.loads(record["Sns"]["Message"])
         handle_alarm(alarm)
 
-def first_report(name):
-    """True the first time an alarm is reported; False for a duplicate."""
+def claim_report(name):
+    """Returns 'new', 'reminder' (the incident is still open after 30 min) or 'duplicate'."""
     now = int(time.time())
     try:
-        dynamodb.put_item(
+        response = dynamodb.put_item(
             TableName=INCIDENTS_TABLE,
             Item={"alarm_name": {"S": name}, "expires_at": {"N": str(now + REPORT_TTL_SECONDS)}},
             ConditionExpression="attribute_not_exists(alarm_name) OR expires_at < :now",
             ExpressionAttributeValues={":now": {"N": str(now)}},
+            ReturnValues="ALL_OLD",
         )
-        return True
+        # An old (expired) record means no OK arrived in between: still the same incident
+        return "reminder" if "Attributes" in response else "new"
     except dynamodb.exceptions.ConditionalCheckFailedException:
-        return False
+        return "duplicate"
     except Exception:
         logger.exception("Could not check for a duplicate; reporting anyway")
-        return True
+        return "new"
 
+    
 def recent_errors_with_retry(attempts=3, wait_seconds=5):
     """New log lines take a few seconds to become searchable, so retry an empty search."""
     errors = recent_errors()
@@ -116,9 +119,14 @@ def handle_alarm(alarm):
         post_to_slack(f":white_check_mark: *{name}* is back to *{state}*.")
         return
 
-    if not first_report(name):
+    status = claim_report(name)
+    if status == "duplicate":
         logger.info("%s is already reported; skipping the duplicate", name)
         return
+    if status == "reminder":
+        heading = f":repeat: *{name}* is *still* in *ALARM* (reminder: sent every 30 min until it's fixed)"
+    else:
+        heading = f":rotating_light: *{name}* is in *ALARM*"
 
     try:
         errors = recent_errors_with_retry()
@@ -161,7 +169,7 @@ def handle_alarm(alarm):
 
     lines = "\n".join(f"• `{line}`" for line in errors) or "• No errors found in the logs for this window."
     post_to_slack(
-        f":rotating_light: *{name}* is in *ALARM*\n"
+        f"{heading}\n"
         f"*Why it fired:* {reason}\n\n"
         f"{settings}\n\n"
         f"{runbook_line}\n\n"
@@ -220,8 +228,8 @@ def check_settings():
 
 
 def find_runbook(errors, findings):
-    """Ask the knowledge base for the runbook closest to this incident. Returns None if no strong match."""
-    query = "\n".join(findings + errors)[:1000]
+# A settings-check finding is certain; the error lines are only symptoms
+    query = "\n".join(findings if findings else errors)[:1000]
     if not query.strip():
         return None
     response = kb.retrieve(

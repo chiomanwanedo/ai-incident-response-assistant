@@ -5,11 +5,11 @@ When an alarm fires at 2am, much of the early response goes on finding out *what
 Everything is in Terraform, in **eu-west-2 (London)**.
 
 **Results:**
-- **4 out of 4** failure scenarios diagnosed correctly, with the right fix, after moving the "certain" part of the diagnosis from the prompt into code.
+- **4 out of 4** failure scenarios diagnosed with the right fix: three by the AI, and one (with no error lines to read) by the settings check in code. The AI got there after the "certain" part of the diagnosis moved from the prompt into code.
 - **A prompt-injection attack hidden in an order ID was blocked** by the Guardrail, and the engineer still got the alarm and the raw errors.
 - A failure reaches Slack with a diagnosis in **about 1 minute**, down from 2–3 minutes before the [post-defence changes](#after-the-defence).
 - The whole system (57 resources at the time) was **destroyed and rebuilt from Terraform in about 5 minutes**, and still diagnosed correctly afterwards.
-- Forecast cost **about $0.91 a month** without the free tier. Real spend for the month so far, including all the testing: **under $0.20**.
+- Forecast cost **about $0.91 a month** without the free tier. Real spend for the services this project uses, 1–18 December, including all the testing: **under $0.20**.
 
 ---
 
@@ -207,9 +207,7 @@ Watching the system (CloudWatch) costs more than running it.
 
 Reviewed against the **Generative AI** and **Serverless** lenses.
 
-| Milestone | Generative AI lens | Serverless lens |
-|---|---|---|
-| Milestone | High | Medium |
+| Milestone | High risks | Medium risks |
 |---|---|---|
 | `M1.3-final-before` (both lenses) | 9 | 7 |
 | `M2.1-ticks-corrected` (both lenses) | 8 | 9 |
@@ -275,6 +273,8 @@ https://github.com/user-attachments/assets/2890b1cd-abd8-4e06-94cf-0875a868f29e
 4. **Reminders.** A break left running for an hour produced a second report that looked like a new incident: the 30-minute lock had expired. It's now labelled **"still in ALARM (reminder)"**, and repeats every 30 minutes until the alarm returns to OK. Tested with a 3-minute lock (report 18:25, reminder 18:29), deployed with 30 minutes.
 
 **What I took from it:** measure before fixing; a speed-up can expose a timing assumption elsewhere (the logs used to be searchable by the time the triage ran); and the same rule as before, *code for certainty, the model for explanation*, applies to the runbook search too.
+
+Full write-up: [Building an AI incident response assistant on AWS, and what one examiner's question taught me](https://medium.com/@chiomavanessa8/building-an-ai-incident-response-assistant-on-aws-and-what-one-examiners-question-taught-me-8364899f1b25)
 
 ---
 

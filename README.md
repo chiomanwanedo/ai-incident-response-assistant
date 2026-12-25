@@ -260,6 +260,13 @@ The examiner's feedback: the model answers in about a second, so why does the re
 
 A second run took 2 min 50 s. The total varies with where the break lands in the health check's 1-minute cycle, but the triage always took seconds. The waiting was detection: the health check runs once a minute, and the alarm waits for a 1-minute period to finish.
 
+
+
+https://github.com/user-attachments/assets/2890b1cd-abd8-4e06-94cf-0875a868f29e
+
+
+
+
 **Four changes, each found by testing the one before:**
 
 1. **Fast path.** When the health check fails, it starts the triage itself instead of waiting for the alarm. The alarm stays as the record and the backup, and a DynamoDB conditional write makes sure only one report is posted per incident. **Result: about 1 minute** (break 21:59:14 → report 22:00; break 15:41:31 → report by 15:42:29). The alarm fired at 22:01:58, after the report, and was skipped.
